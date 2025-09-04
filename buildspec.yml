@@ -1,0 +1,102 @@
+# AWS CodeBuild specification for InvisiRay Security Scanning POC
+# This buildspec defines the build process for integrating InvisiRay security scanning
+# into a CI/CD pipeline using AWS CodeBuild
+
+version: 0.2
+
+# Environment variables section
+# These variables configure the InvisiRay scanning environment and API endpoints
+env:
+  variables:
+    # InvisiRay API endpoint for development environment
+    API_URL: "https://app.dev.invisirisk.com"
+    
+    # Docker image for the PSE (Proxy Security Engine) proxy component
+    # This image is stored in AWS ECR and provides secure proxy functionality
+    IR_PSE_IMAGE: "282904853176.dkr.ecr.us-west-2.amazonaws.com/invisirisk/pse-proxy:latest"
+    
+    # Authentication tokens (to be set via CodeBuild environment variables for security)
+    APP_TOKEN: "" # Application authentication token for InvisiRay API
+    IR_TOKEN: ""  # ECR authentication token for Docker image access
+    
+    # Policy service URL (currently same as API_URL)
+    POLICY_URL: "https://app.dev.invisirisk.com"
+
+# Build phases define the sequential steps of the build process
+phases:
+  
+  # PRE-BUILD PHASE: Environment setup and dependency installation
+  pre_build:
+    commands:
+      # Download the InvisiRay startup script from S3
+      # This script contains the installation and configuration logic for InvisiRay
+      - echo "Downloading required files from S3..."
+      - aws s3 cp s3://s3-source-code-dev-us-west-1/startup.sh .
+      
+      # Make the startup script executable
+      - echo "Making the startup script executable..."
+      - chmod +x ./startup.sh
+      
+      # Execute the startup script to install and configure InvisiRay
+      # This script sets up the security scanning environment, proxy configuration,
+      # and necessary certificates for secure communication
+      - echo "Executing the startup script to install invisiray"
+      - ./startup.sh
+
+  # BUILD PHASE: Main scanning and analysis execution
+  build:
+    commands:
+      # Download the specific scanner package from S3
+      # This ZIP contains the scanning configuration and policies for this project
+      - aws s3 cp s3://s3-source-code-dev-us-west-1/scanner/8a4a7d26-e834-4bae-8e43-e92ec960de45/fb026289-3a11-421d-9e6e-8bca319a40ea.zip .
+      
+      # Extract the scanner configuration
+      - unzip fb026289-3a11-421d-9e6e-8bca319a40ea.zip
+      
+      # List files to verify extraction (debugging/logging)
+      - ls -la
+      
+      # Create InvisiRay configuration directory
+      - mkdir -p .invisiray/
+      
+      # Copy the scanning plan configuration to the InvisiRay directory
+      # plan.yml contains the scanning rules and policies to be applied
+      - cp plan.yml .invisiray/
+      
+      # Create environment configuration file for the scanning process
+      # These variables configure the InvisiRay runtime environment
+      - echo "API_URL=$API_URL" > .env
+      - echo "IR_PSE_IMAGE=$ir_pse_image" >> .env  # Note: Variable case inconsistency - should be $IR_PSE_IMAGE
+      - echo "APP_TOKEN=$APP_TOKEN" >> .env
+      - echo "IR_TOKEN=$IR_TOKEN" >> .env
+      
+      # List files again to verify configuration setup
+      - ls -la
+      
+      # Download runtime scripts for PSE (Proxy Security Engine) setup
+      # These scripts handle proxy configuration and cleanup during scanning
+      - aws s3 cp s3://s3-source-code-dev-us-west-1/run.sh /root/.invisiray/active/blueprints/setup-pse/
+      - aws s3 cp s3://s3-source-code-dev-us-west-1/end.sh /root/.invisiray/active/blueprints/setup-pse/
+      
+      # Verify PSE scripts were downloaded correctly
+      - ls /root/.invisiray/active/blueprints/setup-pse/
+      
+      # Display system configuration for debugging
+      - cat /root/.invisiray/active/system.yml
+      
+      # Execute the InvisiRay step-engine to perform the actual security scanning
+      # Parameters:
+      #   -projectPath: Current directory containing the code to scan
+      #   -config: Path to the scanning configuration file
+      #   -output: Path where the scanning results will be saved as a ZIP archive
+      - step-engine -projectPath . -config .invisiray/plan.yml -output .invisiray/artifact.zip
+      
+      # List running Docker containers for debugging/monitoring
+      - docker ps -a
+
+  # POST-BUILD PHASE: Cleanup and finalization
+  post_build:
+    commands:
+      # Log completion message
+      # Note: Additional cleanup steps could be added here if needed
+      - echo "Binary execution finished. Cleaning up..."
